@@ -3,13 +3,29 @@
 use std::{ffi::CStr, fmt::{Display, Formatter}};
 
 use itertools::Itertools;
-use nom::{Parser, branch::alt, bytes::complete::{take, take_till}, character::complete::{char, u32}, combinator::{all_consuming, eof, map, map_res, value, verify}, error::{VerboseError, context}, multi::count, number::complete::{le_u16, le_u32}, sequence::{pair, preceded}};
+use nom::{Parser, branch::alt, bytes::complete::{take, take_till}, character::complete::{char, u32}, combinator::{all_consuming, eof, map, map_res, value, verify}, error::context, multi::count, number::complete::{le_u16, le_u32}, sequence::{pair, preceded}};
 
-use crate::parsers::{DataPtr, IResult, le_u32_size, parse_block};
+use crate::{CharFormat, parsers::{DataPtr, IResult, le_u32_size, parse_block}};
 
 #[derive(Debug)]
 pub struct MvlData {
     states: Box<[State]>
+}
+
+impl CharFormat for MvlData {
+    fn extension() -> &'static str {
+        ".mvl"
+    }
+
+    fn parser<'input>() -> impl Parser<&'input [u8], Self, nom_supreme::error::ErrorTree<&'input [u8]>> {
+        Self::parse
+    }
+
+    fn count_eyes(&self) -> usize {
+        self.states.iter()
+            .filter(|state| matches!(state.kind, StateKind::Eye(_)))
+            .count() / 3
+    }
 }
 
 impl MvlData {
@@ -119,16 +135,12 @@ impl StateInfo {
             all_consuming(parser)
         ).parse(name);
 
-        // We switched from binary parsing to text parsing
-        // nom does not provide this out of the box, so we have to roll our own adapter
-        // TODO: This could be a combinator like `nom::bits::bytes`
-        let (_, state) = result.map_err(|err| err.map(|err| {
-            let errors: Vec<_> = err.errors.into_iter()
-                .map(|(location, kind)| (location.as_bytes(), kind))
-                .collect();
-
-            VerboseError { errors }
-        }))?;
+        // The text parser has &str locations; map them back to the binary
+        // input before leaving the text parse.
+        let (_, state) = result.map_err(|err| {
+            err.map(|error| error
+                .map_locations(|location| location.as_bytes()))
+        })?;
 
         // We skip another 0x18 bytes, idk either
         let (bytes, _) = take(0x18usize)(bytes)?;
@@ -150,6 +162,6 @@ impl Display for MvlData {
 impl Display for State {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let State { id, kind, indices } = self;
-        write!(f, "id: {id}, kind: {kind:?}, indices: [{}]", indices[..16].iter().format(", "))
+        write!(f, "id: {id}, kind: {kind:?}, indices: [{}]", indices[..12].iter().format(", "))
     }
 }

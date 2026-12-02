@@ -4,13 +4,30 @@ use std::fmt::{Display, Formatter};
 
 use anyhow::bail;
 use itertools::Itertools;
-use nom::{Parser, bytes::complete::take, combinator::{map, map_res}, multi::count, number::complete::{le_f32, le_u32}, sequence::{pair, terminated, tuple}};
+use nom::{Parser, bytes::complete::take, combinator::{map, map_res}, multi::count, number::complete::{le_f32, le_u32}, sequence::{pair, terminated}};
+use nom_supreme::error::ErrorTree;
 
-use crate::parsers::{DataPtr, IResult, le_u32_size, parse_block};
+use crate::{CharFormat, parsers::{DataPtr, IResult, le_u32_size, parse_block}};
 
 #[derive(Debug, Clone)]
 pub struct LayData {
     states: Box<[State]>
+}
+
+impl CharFormat for LayData {
+    fn extension() -> &'static str {
+        ".lay"
+    }
+
+    fn parser<'input>() -> impl Parser<&'input [u8], Self, ErrorTree<&'input [u8]>> {
+        Self::parse
+    }
+
+    fn count_eyes(&self) -> usize {
+        self.states.iter()
+            .filter(|state| matches!(state.state_kind, StateKind::EyesAndLip(_, _)))
+            .count() / 9
+    }
 }
 
 impl LayData {
@@ -86,25 +103,65 @@ struct StateInfo {
     data_ptr: DataPtr
 }
 
-#[expect(unused)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StateKind {
+    Default,
     Face,
-    Eye(u16),
-    Lip(u16)
+    Lip(u16),
+    EyesAndLip(u16, u16)
 }
 
-impl TryFrom<u16> for StateKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateTag {
+    Default,
+    FaceOnly,
+    Face,
+    Lip,
+    EyesAndLip
+}
+
+impl TryFrom<u32> for StateTag {
     type Error = anyhow::Error;
 
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
-        Ok(match value {
-            1 => StateKind::Face,
-            value if (value >> 12) & 1 == 1 => StateKind::Lip(value & 0b11),
-            value if (value >> 13) & 1 == 1 => StateKind::Eye(value & 0b11),
-            _ => bail!("Failed to parse face kind from id: {value}")
+    fn try_from(id: u32) -> Result<Self, Self::Error> {
+        Ok(match id {
+            1 => StateTag::Default,
+            _ => match id >> 28 {
+                0x2 => StateTag::FaceOnly,
+                0x3 => StateTag::Face,
+                0x4 => StateTag::Lip,
+                0x6 => StateTag::EyesAndLip,
+                kind => bail!("Failed to parse state tag from id: 0x{id:08X} (tag 0x{kind:X})")
+            }
         })
     }
+}
+
+impl StateTag {
+    fn face_id(self, id: u32) -> u32 {
+        match self {
+            StateTag::Default => 0,
+            StateTag::FaceOnly => id & 0xFFFF,
+            StateTag::Face | StateTag::Lip | StateTag::EyesAndLip => (id >> 8) & 0xFFFF
+        }
+    }
+
+    fn state_kind(self, id: u32) -> StateKind {
+        match self {
+            StateTag::Default => StateKind::Default,
+            StateTag::FaceOnly | StateTag::Face => StateKind::Face,
+            StateTag::Lip => StateKind::Lip((id & 0xFF) as u16),
+            StateTag::EyesAndLip => {
+                let frame = (id & 0xFF) as u16;
+                StateKind::EyesAndLip(frame / 3, frame % 3)
+            }
+        }
+    }
+}
+
+fn state_from_id(id: u32) -> anyhow::Result<(u32, StateKind)> {
+    let tag = StateTag::try_from(id)?;
+    Ok((tag.face_id(id), tag.state_kind(id)))
 }
 
 impl StateInfo {
@@ -113,9 +170,7 @@ impl StateInfo {
             map_res(
                 le_u32,
                 |id| {
-                    let face_id = (id >> 16) & 0xFFFF;
-                    let state_kind = StateKind::try_from((id >> 16) as u16)?;
-                    anyhow::Ok((face_id, state_kind))
+                    state_from_id(id)
                 }
             ),
             map(

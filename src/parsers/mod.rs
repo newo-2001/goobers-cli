@@ -1,9 +1,10 @@
-use nom::{Parser, bytes::complete::take, combinator::{all_consuming, map}, error::{ParseError, VerboseError}, multi::count, number::complete::le_u32};
+use nom::{Parser, bytes::complete::take, combinator::{all_consuming, map}, error::ParseError, multi::count, number::complete::le_u32};
+use nom_supreme::error::ErrorTree;
 
 pub mod lay;
 pub mod mvl;
 
-type IResult<I, T> = nom::IResult<I, T, VerboseError<I>>;
+type IResult<I, T> = nom::IResult<I, T, ErrorTree<I>>;
 
 #[derive(Debug, Clone, Copy)]
 struct DataPtr {
